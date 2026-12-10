@@ -279,7 +279,7 @@ for (const [pack, docs] of byPack) {
       const key = parts.slice(0, i + 1).join('/');
       let f = folders.get(key);
       if (!f) {
-        f = { id: makeFoundryId(`${pack}-folder-${key}`), name: parts[i]!, parent };
+        f = { id: makeFoundryId(`${pack}-folder-${key}`, 16), name: parts[i]!, parent };
         folders.set(key, f);
       }
       parent = f.id;
@@ -370,7 +370,7 @@ function toFoundryJournal(doc: JournalDoc, sort: number): Record<string, unknown
  * *entire* slug (not just the first 12 bytes), avoiding collisions between
  * slugs that share a long common prefix (e.g. page-0 vs page-1).
  */
-function makeFoundryId(slug: string): string {
+function makeFoundryId(slug: string, length = 12): string {
   const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
   // FNV-1a 32-bit, two independent passes with different offsets
   let h1 = 0x811c9dc5;
@@ -384,7 +384,7 @@ function makeFoundryId(slug: string): string {
   let out = '';
   let lo = h1;
   let hi = h2;
-  for (let i = 0; i < 12; i++) {
+  for (let i = 0; i < length; i++) {
     // Combine both halves cycling
     const combined = (i % 2 === 0 ? lo : hi) >>> 0;
     out += alphabet[combined % alphabet.length];
