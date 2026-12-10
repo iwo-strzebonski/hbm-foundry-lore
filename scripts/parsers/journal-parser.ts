@@ -24,6 +24,7 @@
 
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { resolve, basename, extname } from 'node:path';
+import { markdownToHtml, stripLeadingTable, toVaultPath, withLinkSource } from './markdown';
 
 export interface JournalDoc {
   /** Stable kebab-case slug. */
@@ -36,6 +37,10 @@ export interface JournalDoc {
   source: { book: string; chapter: string; line: number };
   /** Pages - each becomes a `JournalEntryPage`. */
   pages: JournalPage[];
+  /** Vault path without `.md` (e.g. `npcs/Uczniowie/Aurora`) - used for link resolution. */
+  vaultPath?: string;
+  /** Obsidian directories (relative to the pack's root folder) mirrored as Foundry folders. */
+  folderPath?: string[];
 }
 
 export interface JournalPage {
@@ -83,6 +88,10 @@ function skipFrontmatter(lines: string[]): number {
 }
 
 export function parseJournalBook(cfg: JournalParseConfig): JournalDoc[] {
+  return withLinkSource(toVaultPath(cfg.bookPath) ?? undefined, () => parseJournalBookInner(cfg));
+}
+
+function parseJournalBookInner(cfg: JournalParseConfig): JournalDoc[] {
   const text = readFileSync(cfg.bookPath, 'utf8');
   const rawLines = text.split(/\r?\n/);
   const startIdx = skipFrontmatter(rawLines);
@@ -184,7 +193,7 @@ function bodyToPages(body: string[]): JournalPage[] {
     const cleaned = trimEdges(seg);
     if (cleaned.length === 0) continue;
     const name = derivePageTitle(cleaned, pageNo);
-    pages.push({ name, html: linesToHtml(cleaned), sort: pageNo * 100 });
+    pages.push({ name, html: markdownToHtml(cleaned), sort: pageNo * 100 });
     pageNo++;
   }
   return pages;
@@ -205,88 +214,6 @@ function derivePageTitle(lines: string[], pageNo: number): string {
     return first;
   }
   return `Część ${pageNo}`;
-}
-
-/** Conservative markdown → HTML conversion. Paragraphs, bold, italic, lists. */
-function linesToHtml(lines: string[]): string {
-  const out: string[] = [];
-  let para: string[] = [];
-  let listType: 'ul' | 'ol' | null = null;
-
-  const flushPara = () => {
-    if (para.length === 0) return;
-    out.push(`<p>${inline(para.join(' ').trim())}</p>`);
-    para = [];
-  };
-  const flushList = () => {
-    if (listType) {
-      out.push(`</${listType}>`);
-      listType = null;
-    }
-  };
-
-  for (const raw of lines) {
-    const line = raw.trimEnd();
-    const trimmed = line.trim();
-
-    if (trimmed === '') {
-      flushPara();
-      flushList();
-      continue;
-    }
-
-    const ulMatch = trimmed.match(/^[*\-]\s+(.+)$/);
-    const olMatch = trimmed.match(/^\d+\.\s+(.+)$/);
-    if (ulMatch) {
-      flushPara();
-      if (listType !== 'ul') {
-        flushList();
-        listType = 'ul';
-        out.push('<ul>');
-      }
-      out.push(`<li>${inline(ulMatch[1])}</li>`);
-      continue;
-    }
-    if (olMatch) {
-      flushPara();
-      if (listType !== 'ol') {
-        flushList();
-        listType = 'ol';
-        out.push('<ol>');
-      }
-      out.push(`<li>${inline(olMatch[1])}</li>`);
-      continue;
-    }
-
-    // Sub-heading: stand-alone short bold-ish line
-    if (/^#{1,6}\s+/.test(trimmed)) {
-      flushPara();
-      flushList();
-      const lvl = Math.min(6, (trimmed.match(/^#+/)?.[0].length ?? 2) + 1);
-      out.push(`<h${lvl}>${inline(trimmed.replace(/^#+\s+/, ''))}</h${lvl}>`);
-      continue;
-    }
-
-    flushList();
-    para.push(line);
-  }
-  flushPara();
-  flushList();
-  return out.join('\n');
-}
-
-function inline(s: string): string {
-  // Order matters: escape first, then markup.
-  let r = s
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-  r = r.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  r = r.replace(/(^|[\s(])\*([^*\n]+)\*/g, '$1<em>$2</em>');
-  r = r.replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_m, target, label) => {
-    return `<a class="lore-link" data-target="${target.trim()}">${(label ?? target).trim()}</a>`;
-  });
-  return r;
 }
 
 function slugify(s: string): string {
@@ -411,7 +338,7 @@ function chapterSortKey(name: string): [number, number, string] {
 
 function fileBody(filePath: string): string[] {
   const raw = readFileSync(filePath, 'utf8').split(/\r?\n/);
-  return raw.slice(skipFrontmatter(raw));
+  return stripLeadingTable(raw.slice(skipFrontmatter(raw)));
 }
 
 function cleanBody(lines: string[]): string[] {
@@ -427,9 +354,10 @@ function topicFilesToPages(dirPath: string): JournalPage[] {
   const pages: JournalPage[] = [];
   let sort = 100;
   for (const file of files) {
-    const cleaned = cleanBody(fileBody(resolve(dirPath, file)));
+    const full = resolve(dirPath, file);
+    const cleaned = cleanBody(fileBody(full));
     if (cleaned.length === 0) continue;
-    pages.push({ name: basename(file, '.md'), html: linesToHtml(cleaned), sort });
+    pages.push({ name: basename(file, '.md'), html: withLinkSource(toVaultPath(full) ?? undefined, () => markdownToHtml(cleaned)), sort });
     sort += 100;
   }
   return pages;
@@ -439,5 +367,5 @@ function topicFilesToPages(dirPath: string): JournalPage[] {
 function singleFileToPages(filePath: string): JournalPage[] {
   const cleaned = cleanBody(fileBody(filePath));
   if (cleaned.length === 0) return [];
-  return [{ name: basename(filePath, '.md'), html: linesToHtml(cleaned), sort: 100 }];
+  return [{ name: basename(filePath, '.md'), html: withLinkSource(toVaultPath(filePath) ?? undefined, () => markdownToHtml(cleaned)), sort: 100 }];
 }
