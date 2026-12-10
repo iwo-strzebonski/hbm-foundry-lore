@@ -370,7 +370,7 @@ function toFoundryJournal(doc: JournalDoc, sort: number): Record<string, unknown
  * *entire* slug (not just the first 12 bytes), avoiding collisions between
  * slugs that share a long common prefix (e.g. page-0 vs page-1).
  */
-function makeFoundryId(slug: string, length = 12): string {
+function makeFoundryId(slug: string, length = 16): string {
   const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
   // FNV-1a 32-bit, two independent passes with different offsets
   let h1 = 0x811c9dc5;
