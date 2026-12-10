@@ -23,6 +23,12 @@ export interface TopicalParseConfig {
   folderPath: string;
   /** Foundry pack id (e.g. `organizations`). */
   pack: string;
+  /**
+   * Optional top-level grouping folder, derived from a note's vault-relative
+   * path and raw text. Return null for "no extra folder". The group is
+   * prepended to the folder path recorded from the vault's own directories.
+   */
+  groupBy?: (note: { relPath: string; rawText: string }) => string | null;
 }
 
 const SEPARATOR = /^_{3,}$/;
@@ -31,11 +37,11 @@ const OBSIDIAN_TOC_BULLET = /^[-*]\s+\[\[#/;
 
 export function parseTopicalFolder(cfg: TopicalParseConfig): JournalDoc[] {
   const docs: JournalDoc[] = [];
-  walkDir(cfg.folderPath, cfg.folderPath, cfg.pack, docs);
+  walkDir(cfg.folderPath, cfg.folderPath, cfg, docs);
   return docs;
 }
 
-function walkDir(rootPath: string, currentPath: string, pack: string, out: JournalDoc[]): void {
+function walkDir(rootPath: string, currentPath: string, cfg: TopicalParseConfig, out: JournalDoc[]): void {
   let entries: string[];
   try {
     entries = readdirSync(currentPath).sort((a, b) => a.localeCompare(b, 'pl'));
@@ -52,15 +58,16 @@ function walkDir(rootPath: string, currentPath: string, pack: string, out: Journ
       continue;
     }
     if (stat.isDirectory()) {
-      walkDir(rootPath, fullPath, pack, out);
+      walkDir(rootPath, fullPath, cfg, out);
     } else if (stat.isFile() && extname(entry).toLowerCase() === '.md') {
-      const doc = parseTopicalFile(rootPath, fullPath, pack);
+      const doc = parseTopicalFile(rootPath, fullPath, cfg);
       if (doc) out.push(doc);
     }
   }
 }
 
-function parseTopicalFile(rootPath: string, filePath: string, pack: string): JournalDoc | null {
+function parseTopicalFile(rootPath: string, filePath: string, cfg: TopicalParseConfig): JournalDoc | null {
+  const pack = cfg.pack;
   let rawText = '';
   try {
     rawText = readFileSync(filePath, 'utf8');
@@ -75,7 +82,8 @@ function parseTopicalFile(rootPath: string, filePath: string, pack: string): Jou
   const relPath = relative(rootPath, filePath);
   const id = `${pack}-${slugifyPath(relPath)}`;
   const name = basename(filePath, extname(filePath));
-  const folderPath = relPath.split(sep).slice(0, -1);
+  const group = cfg.groupBy?.({ relPath, rawText }) ?? null;
+  const folderPath = [...(group ? [group] : []), ...relPath.split(sep).slice(0, -1)];
   const vaultPath = toVaultPath(filePath) ?? undefined;
 
   const pages = withLinkSource(vaultPath, () => bodyToPages(bodyLines, name));
