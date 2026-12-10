@@ -16,7 +16,7 @@ import { dirname, resolve, basename, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compilePack } from '@foundryvtt/foundryvtt-cli';
 import { parseJournalBook, parseSplitBookFolder, type JournalDoc, type JournalPage } from './parsers/journal-parser';
-import { parseTopicalFolder } from './parsers/topical-parser';
+import { parseTopicalFolder, type TopicalParseConfig } from './parsers/topical-parser';
 import { vaultKey } from './parsers/markdown';
 import { parseCheatsheet } from './parsers/cheatsheet-parser';
 
@@ -47,6 +47,12 @@ interface SourceFile {
    * real prose in the hub file.
    */
   splitFolder?: string;
+  /**
+   * Foundry folder that holds this source's entries. Used when one pack merges
+   * several books whose chapter numbering would otherwise collide
+   * (e.g. two "Rozdział I").
+   */
+  folder?: string;
 }
 
 interface PackConfig {
@@ -96,9 +102,9 @@ const PACK_CONFIGS: PackConfig[] = [
     sourceBook: 'abyss-curse',
     sources: [
       // Pure lore narrative.
-      { path: 'ObsidianNotes/lore/02. Otchłań i Magia.md' },
+      { path: 'ObsidianNotes/lore/02. Otchłań i Magia.md', folder: 'Lore - Otchłań i Magia' },
       // Rules intro (Wstęp only - mechanics chapters are skipped).
-      { path: 'ObsidianNotes/rules/02. Klątwa Otchłani.md', prefaceTitle: 'Wstęp', splitFolder: 'ObsidianNotes/rules/02. Klątwa Otchłani' },
+      { path: 'ObsidianNotes/rules/02. Klątwa Otchłani.md', prefaceTitle: 'Wstęp', splitFolder: 'ObsidianNotes/rules/02. Klątwa Otchłani', folder: 'Podręcznik - Klątwa Otchłani' },
     ],
     skip: /^(Talenty|Dary|Choroby|Zaklęcia|Artefakty)/i,
   },
@@ -115,11 +121,11 @@ const PACK_CONFIGS: PackConfig[] = [
     sourceBook: 'crimson-cult',
     sources: [
       // Lore narrative (former Chwała Szkarłatnemu Kultowi lore section).
-      { path: 'ObsidianNotes/lore/05. Szkarłatny Kult.md' },
+      { path: 'ObsidianNotes/lore/05. Szkarłatny Kult.md', folder: 'Lore - Szkarłatny Kult' },
       // Rules intro only (spells/artifacts skipped). This book was NOT split
       // into a per-topic subfolder (bab5a62) - it stayed a monolith, so the
       // old heading-slicing approach still applies unmodified.
-      { path: 'ObsidianNotes/rules/05. Vivat Patriarcha coccineus!.md', prefaceTitle: 'Wstęp' },
+      { path: 'ObsidianNotes/rules/05. Vivat Patriarcha coccineus!.md', prefaceTitle: 'Wstęp', folder: 'Podręcznik - Vivat Patriarcha coccineus!' },
     ],
     skip: /^(Rozdział I - Zaklęcia|Rozdział II - Artefakty)/i,
   },
@@ -127,8 +133,8 @@ const PACK_CONFIGS: PackConfig[] = [
     pack: 'economy',
     sourceBook: 'gold-steel-magic',
     sources: [
-      { path: 'ObsidianNotes/lore/03. Ekonomia Magicznego Świata.md' },
-      { path: 'ObsidianNotes/rules/03. Złoto, Stal i Magia.md', prefaceTitle: 'Wstęp', splitFolder: 'ObsidianNotes/rules/03. Złoto, Stal i Magia' },
+      { path: 'ObsidianNotes/lore/03. Ekonomia Magicznego Świata.md', folder: 'Lore - Ekonomia Magicznego Świata' },
+      { path: 'ObsidianNotes/rules/03. Złoto, Stal i Magia.md', prefaceTitle: 'Wstęp', splitFolder: 'ObsidianNotes/rules/03. Złoto, Stal i Magia', folder: 'Podręcznik - Złoto, Stal i Magia' },
     ],
     skip: /^(Nowe Talenty|Przedmioty)/i,
   },
@@ -150,10 +156,36 @@ interface TopicalConfig {
   folder: string;
   /** Foundry pack id. */
   pack: string;
+  /** Optional top-level grouping folder (see `TopicalParseConfig.groupBy`). */
+  groupBy?: TopicalParseConfig['groupBy'];
 }
 
+/**
+ * Disciplines mirror the spell compendia: academic schools together, forbidden
+ * knowledge and witch magic apart. Sacred Magic already has its own vault
+ * folder (same as the separate sacred spell pack), so it gets no extra group.
+ */
+const DISCIPLINE_GROUP: Record<string, string | null> = {
+  'Magia Sakralna': null,
+  'Magia Krwi': 'Magia Zakazana',
+  'Magia Otchłani': 'Magia Zakazana',
+  'Magia Szkarłatu': 'Magia Zakazana',
+  'Wiedźmia Magia': 'Magia Wiedźmia',
+  'Dzika Wiedźmia Magia': 'Magia Wiedźmia',
+};
+const groupDiscipline: TopicalParseConfig['groupBy'] = ({ relPath }) => {
+  const top = relPath.split(/[\\/]/)[0]!.replace(/\.md$/i, '');
+  return top in DISCIPLINE_GROUP ? DISCIPLINE_GROUP[top]! : 'Magia Akademicka';
+};
+
+/** Player characters are grouped by the class named in their "Organizacje" row, e.g. "(Klasa 2Pd". */
+const groupPlayerCharacter: TopicalParseConfig['groupBy'] = ({ rawText }) => {
+  const m = rawText.match(/\(Klasa\s+([^\s,)]+)/i);
+  return m ? `Klasa ${m[1]}` : 'Bez przypisanej klasy';
+};
+
 const TOPICAL_CONFIGS: TopicalConfig[] = [
-  { folder: 'ObsidianNotes/disciplines', pack: 'disciplines-lore' },
+  { folder: 'ObsidianNotes/disciplines', pack: 'disciplines-lore', groupBy: groupDiscipline },
   { folder: 'ObsidianNotes/organizations', pack: 'organizations' },
   { folder: 'ObsidianNotes/races', pack: 'races-lore' },
   { folder: 'ObsidianNotes/classes', pack: 'classes' },
@@ -161,7 +193,7 @@ const TOPICAL_CONFIGS: TopicalConfig[] = [
   { folder: 'ObsidianNotes/locations', pack: 'locations' },
   { folder: 'ObsidianNotes/npcs', pack: 'npcs' },
   { folder: 'ObsidianNotes/conflicts', pack: 'conflicts' },
-  { folder: 'ObsidianNotes/player-characters', pack: 'player-characters' },
+  { folder: 'ObsidianNotes/player-characters', pack: 'player-characters', groupBy: groupPlayerCharacter },
   { folder: 'ObsidianNotes/adventures', pack: 'adventures' },
 ];
 
@@ -183,6 +215,14 @@ const allDocs: JournalDoc[] = [];
 for (const cfg of PACK_CONFIGS) {
   let packDocs: JournalDoc[] = [];
   for (const src of cfg.sources) {
+    const startIdx = packDocs.length;
+    /** Nest this source's docs under its `folder` (keeps colliding chapter numbers apart). */
+    const applyFolder = (): void => {
+      if (!src.folder) return;
+      for (let i = startIdx; i < packDocs.length; i++) {
+        packDocs[i]!.folderPath = [src.folder, ...(packDocs[i]!.folderPath ?? [])];
+      }
+    };
     const bookPath = resolve(repoRoot, src.path);
     if (!existsSync(bookPath)) {
       console.warn(`  · skip source ${src.path}: file not found`);
@@ -214,6 +254,7 @@ for (const cfg of PACK_CONFIGS) {
           }),
         );
       }
+      applyFolder();
       continue;
     }
 
@@ -226,6 +267,7 @@ for (const cfg of PACK_CONFIGS) {
     });
 
     packDocs.push(...docs);
+    applyFolder();
   }
   console.log(`  · ${cfg.pack}: ${packDocs.length} entries`);
   allDocs.push(...packDocs);
@@ -238,7 +280,7 @@ for (const top of TOPICAL_CONFIGS) {
     console.warn(`  · skip topical ${top.pack}: folder not found (${top.folder})`);
     continue;
   }
-  const docs = parseTopicalFolder({ folderPath, pack: top.pack });
+  const docs = parseTopicalFolder({ folderPath, pack: top.pack, groupBy: top.groupBy });
   console.log(`  · ${top.pack}: ${docs.length} entries`);
   allDocs.push(...docs);
 }
