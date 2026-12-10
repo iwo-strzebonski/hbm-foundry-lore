@@ -17,10 +17,11 @@ import { fileURLToPath } from 'node:url';
 import { compilePack } from '@foundryvtt/foundryvtt-cli';
 import { parseJournalBook, parseSplitBookFolder, type JournalDoc, type JournalPage } from './parsers/journal-parser';
 import { parseTopicalFolder } from './parsers/topical-parser';
+import { vaultKey } from './parsers/markdown';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const moduleRoot = resolve(__dirname, '..');
-const repoRoot = resolve(moduleRoot, '..', '..');
+const repoRoot = process.env.HBM_REPO_ROOT ? resolve(process.env.HBM_REPO_ROOT) : resolve(moduleRoot, '..', '..');
 const booksDir = resolve(repoRoot, '_books');
 const packsSrcDir = resolve(moduleRoot, 'packs-src');
 const packsOutDir = resolve(moduleRoot, 'packs');
@@ -237,6 +238,8 @@ for (const top of TOPICAL_CONFIGS) {
 
 console.log(`[lore] parsed ${allDocs.length} journal entries total`);
 
+postProcess(allDocs);
+
 if (existsSync(packsSrcDir)) rmSync(packsSrcDir, { recursive: true });
 const byPack = new Map<string, JournalDoc[]>();
 for (const doc of allDocs) {
@@ -248,13 +251,40 @@ for (const doc of allDocs) {
 for (const [pack, docs] of byPack) {
   const dir = resolve(packsSrcDir, pack);
   mkdirSync(dir, { recursive: true });
+
+  // Obsidian directories → Foundry folders (nesting preserved).
+  const folders = new Map<string, { id: string; name: string; parent: string | null }>();
+  const folderIdFor = (parts: string[]): string | null => {
+    let parent: string | null = null;
+    for (let i = 0; i < parts.length; i++) {
+      const key = parts.slice(0, i + 1).join('/');
+      let f = folders.get(key);
+      if (!f) {
+        f = { id: makeFoundryId(`${pack}-folder-${key}`), name: parts[i]!, parent };
+        folders.set(key, f);
+      }
+      parent = f.id;
+    }
+    return parent;
+  };
+
   let sort = 0;
   for (const doc of docs) {
     sort += 100;
     const foundryDoc = toFoundryJournal(doc, sort);
+    foundryDoc.folder = folderIdFor(doc.folderPath ?? []);
     writeFileSync(resolve(dir, `${doc.id}.json`), `${JSON.stringify(foundryDoc, null, 2)}\n`, 'utf8');
   }
-  console.log(`  · wrote ${pack}: ${docs.length} entries`);
+  let fsort = 0;
+  for (const f of [...folders.values()].sort((a, b) => a.name.localeCompare(b.name, 'pl'))) {
+    fsort += 100;
+    writeFileSync(
+      resolve(dir, `_folder-${f.id}.json`),
+      `${JSON.stringify({ _key: `!folders!${f.id}`, _id: f.id, name: f.name, type: 'JournalEntry', folder: f.parent, sorting: 'a', sort: fsort, color: null, description: '', flags: {}, _stats: {} }, null, 2)}\n`,
+      'utf8',
+    );
+  }
+  console.log(`  · wrote ${pack}: ${docs.length} entries, ${folders.size} folders`);
 }
 
 if (existsSync(packsOutDir)) rmSync(packsOutDir, { recursive: true });
@@ -343,4 +373,90 @@ function makeFoundryId(slug: string): string {
     hi = Math.imul(hi, 22695477) + 1013904223 >>> 0;
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// Post-processing: folding hubs, de-duplication, unique ids, link resolution
+// ---------------------------------------------------------------------------
+
+function contentSize(d: JournalDoc): number {
+  return d.pages.reduce((n, p) => n + p.html.length, 0);
+}
+
+function postProcess(docs: JournalDoc[]): void {
+  // 1. A hub note `X.md` that sits next to a folder `X/` moves into that folder,
+  //    so Foundry shows one "X" folder instead of a folder and a same-named entry.
+  const folderKeys = new Set<string>();
+  for (const d of docs) {
+    const fp = d.folderPath ?? [];
+    for (let i = 1; i <= fp.length; i++) folderKeys.add(`${d.pack}|${fp.slice(0, i).join('/')}`);
+  }
+  for (const d of docs) {
+    if (!d.folderPath) continue;
+    const own = `${d.pack}|${[...d.folderPath, d.name].join('/')}`;
+    if (folderKeys.has(own)) d.folderPath = [...d.folderPath, d.name];
+  }
+
+  // 2. Same name in the same folder → keep a single entry (the one with most content).
+  const seen = new Map<string, JournalDoc>();
+  const drop = new Set<JournalDoc>();
+  for (const d of docs) {
+    const key = `${d.pack}|${(d.folderPath ?? []).join('/')}|${d.name.normalize('NFC').toLowerCase()}`;
+    const prev = seen.get(key);
+    if (!prev) {
+      seen.set(key, d);
+      continue;
+    }
+    const [keep, lose] = contentSize(d) > contentSize(prev) ? [d, prev] : [prev, d];
+    seen.set(key, keep);
+    drop.add(lose);
+    console.warn(`  ! duplicate "${d.name}" in ${d.pack} - dropped ${lose.id}`);
+  }
+  for (let i = docs.length - 1; i >= 0; i--) if (drop.has(docs[i]!)) docs.splice(i, 1);
+
+  // 3. Ids must be unique per pack (slugs are truncated, so collisions are possible).
+  const ids = new Set<string>();
+  for (const d of docs) {
+    let id = d.id;
+    for (let n = 2; ids.has(`${d.pack}|${id}`); n++) id = `${d.id}-${n}`;
+    d.id = id;
+    ids.add(`${d.pack}|${id}`);
+  }
+
+  // 4. Resolve `<a class="hbm-link">` placeholders to compendium links; degrade the rest to text.
+  const byVault = new Map<string, JournalDoc>();
+  const byName = new Map<string, JournalDoc[]>();
+  for (const d of docs) {
+    if (d.vaultPath) byVault.set(vaultKey(d.vaultPath), d);
+    const k = vaultKey(d.name);
+    byName.set(k, [...(byName.get(k) ?? []), d]);
+  }
+  const uuid = (d: JournalDoc, label: string) =>
+    `@UUID[Compendium.hbm-rpg-v3-lore.${d.pack}.JournalEntry.${makeFoundryId(d.id)}]{${label}}`;
+  let resolved = 0;
+  let unresolved = 0;
+  const linkRe = /<a class="hbm-link" data-(vault|wiki)="([^"]*)">([^<]*)<\/a>/g;
+  const unesc = (t: string) => t.replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&amp;/g, '&');
+  for (const d of docs) {
+    for (const page of d.pages) {
+      page.html = page.html.replace(linkRe, (_m, kind: string, target: string, label: string) => {
+        const t = unesc(target);
+        let hit: JournalDoc | undefined;
+        if (kind === 'vault') {
+          hit = byVault.get(vaultKey(t));
+          // folder-note / hub fallback: `dir/Name` → `dir/Name/Name`
+          hit ??= byVault.get(vaultKey(`${t}/${t.split('/').pop()}`));
+        } else {
+          hit = byVault.get(vaultKey(t)) ?? (byName.get(vaultKey(t.split('/').pop()!)) ?? [])[0];
+        }
+        if (hit && hit !== d) {
+          resolved++;
+          return uuid(hit, label);
+        }
+        unresolved++;
+        return label;
+      });
+    }
+  }
+  console.log(`[lore] links: ${resolved} resolved, ${unresolved} left as plain text`);
 }
