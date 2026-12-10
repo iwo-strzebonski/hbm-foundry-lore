@@ -2,6 +2,20 @@
 
 All notable changes to the **HbM RPG v3 - Lore** Foundry VTT module.
 
+## [1.4.1] - 2026-10-22
+
+### Changed
+- All vault-derived journal packs, including both Ściągawka compendia, recompiled from the 2026-10-22 vault state (Runiczny Pancerz and Zakazana Osłona wording, Kości Losu as Akcja Natychmiastowa, blood-magic actions, rana/`wound` rules, updated NPC notes for Karolina Fey, Narcyza and Pelagius).
+
+## [1.4.0] - 2026-10-20
+
+### Added
+- Two new journal compendia built from the vault: **Ściągawka Gracza** (visible to players) and **Ściągawka Mistrza Gry** (GM only), one page per section, in the "Ściągawki - HbM RPG v3" pack folder.
+- `scripts/parsers/cheatsheet-parser.ts`: markdown renderer with tables, code blocks, callouts, nested lists and checkboxes.
+
+### Changed
+- All vault-derived journal packs recompiled from the 2026-10-20 vault state.
+
 ## [1.1.0] - 2026-04-30
 
 Version bump to track the companion system release. No content changes.

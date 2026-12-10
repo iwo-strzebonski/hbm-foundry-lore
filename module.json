@@ -2,9 +2,9 @@
   "id": "hbm-rpg-v3-lore",
   "title": "Homebrew Magic: RPG v3 - Lore",
   "description": "Companion lore module for the HbM RPG v3 system. Provides journal entries for setting, deities, history, and narrative chapters from the official books.",
-  "version": "1.3.22",
+  "version": "1.4.1",
   "manifest": "https://vtt-content.octoturge.com/packages/module/hbm-rpg-v3-lore.json",
-  "download": "https://vtt-content.octoturge.com/packages/module/hbm-rpg-v3-lore-v1.3.22.zip",
+  "download": "https://vtt-content.octoturge.com/packages/module/hbm-rpg-v3-lore-v1.4.0.zip",
   "compatibility": {
     "minimum": "13",
     "verified": "14"
@@ -39,6 +39,36 @@
     }
   ],
   "packs": [
+    {
+      "name": "cheatsheet-player",
+      "label": "Ściągawka Gracza",
+      "path": "packs/cheatsheet-player",
+      "type": "JournalEntry",
+      "ownership": {
+        "PLAYER": "OBSERVER",
+        "ASSISTANT": "OWNER"
+      },
+      "flags": {
+        "hbm-rpg-v3-lore": {
+          "category": "cheat-sheet"
+        }
+      }
+    },
+    {
+      "name": "cheatsheet-gm",
+      "label": "Ściągawka Mistrza Gry",
+      "path": "packs/cheatsheet-gm",
+      "type": "JournalEntry",
+      "ownership": {
+        "PLAYER": "NONE",
+        "ASSISTANT": "OWNER"
+      },
+      "flags": {
+        "hbm-rpg-v3-lore": {
+          "category": "cheat-sheet"
+        }
+      }
+    },
     {
       "name": "abyss",
       "label": "Otchłań",
@@ -319,6 +349,14 @@
     }
   ],
   "packFolders": [
+    {
+      "name": "Ściągawki - HbM RPG v3",
+      "sorting": "a",
+      "packs": [
+        "cheatsheet-player",
+        "cheatsheet-gm"
+      ]
+    },
     {
       "name": "Lore - HbM RPG v3",
       "sorting": "a",
